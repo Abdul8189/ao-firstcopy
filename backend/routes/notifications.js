@@ -10,9 +10,18 @@ router.get('/', auth, async (req, res) => {
   try {
     const userId = req.user.id;
     const { limit = 50, offset = 0 } = req.query;
+    const cacheKey = `notifications:${userId}`;
 
     // Try to get notifications from cache
-    let notifications = await cacheUtils.get(`notifications:${userId}`) || [];
+    let notifications = await cacheUtils.get(cacheKey);
+
+    // Log for debugging (can be removed later)
+    logger.info(`Fetching notifications for user ${userId} (${req.user.email}):`, {
+      cacheKey: cacheKey,
+      cachedType: typeof notifications,
+      isArray: Array.isArray(notifications),
+      notificationCount: Array.isArray(notifications) ? notifications.length : 0
+    });
 
     // Ensure we always work with an array and never inject mock/static data
     if (!Array.isArray(notifications)) {
@@ -33,7 +42,8 @@ router.get('/', auth, async (req, res) => {
     logger.error('Error fetching notifications:', error);
     res.status(500).json({
       success: false,
-      message: 'Failed to fetch notifications'
+      message: 'Failed to fetch notifications',
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined
     });
   }
 });

@@ -23,6 +23,7 @@
     "test-minimal": "node scripts/minimalTest.js",
     "test-aws-cli": "node scripts/awsCliTest.js",
     "test-add-student": "node scripts/testAddStudent.js",
+    "test-lead-sharing": "node scripts/testLeadSharing.js",
     "migrate-to-digitalocean": "node scripts/migrateToDigitalOcean.js",
     "pm2:logs": "pm2 logs counselor-crm",
     "pm2:monit": "pm2 monit",

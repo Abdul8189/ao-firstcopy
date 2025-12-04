@@ -36,7 +36,8 @@ import {
   Star as StarIcon,
   Assessment as AssessmentIcon,
   Group as GroupIcon,
-  Clear as ClearIcon
+  Clear as ClearIcon,
+  Share as ShareIcon
 } from '@mui/icons-material';
 import axiosInstance from '../../utils/axios';
 import useWebSocket from '../../hooks/useWebSocket';
@@ -65,6 +66,12 @@ function CounselorManagement() {
   const [openDetailDrawer, setOpenDetailDrawer] = useState(false);
   const [selectedCounselor, setSelectedCounselor] = useState(null);
   const [selectedCounselors, setSelectedCounselors] = useState([]);
+  const [counselorStudents, setCounselorStudents] = useState([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [openShareDialog, setOpenShareDialog] = useState(false);
+  const [selectedStudent, setSelectedStudent] = useState(null);
+  const [targetCounselorId, setTargetCounselorId] = useState('');
+  const [sharingLead, setSharingLead] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
@@ -425,6 +432,77 @@ function CounselorManagement() {
     if (rate >= 80) return 'Excellent';
     if (rate >= 60) return 'Good';
     return 'Needs Improvement';
+  };
+
+  // Fetch students for a counselor
+  const fetchCounselorStudents = async (counselorId) => {
+    try {
+      setLoadingStudents(true);
+      const response = await axiosInstance.get('/admin/students', {
+        params: {
+          counselorId: counselorId,
+          limit: 100
+        }
+      });
+      
+      const students = response.data?.data?.students || response.data?.students || [];
+      setCounselorStudents(students);
+    } catch (error) {
+      console.error('Error fetching counselor students:', error);
+      showSnackbar('Failed to load students', 'error');
+      setCounselorStudents([]);
+    } finally {
+      setLoadingStudents(false);
+    }
+  };
+
+  // Handle opening share lead dialog
+  const handleOpenShareDialog = (student) => {
+    setSelectedStudent(student);
+    setTargetCounselorId('');
+    setOpenShareDialog(true);
+  };
+
+  // Handle closing share lead dialog
+  const handleCloseShareDialog = () => {
+    if (sharingLead) return;
+    setOpenShareDialog(false);
+    setSelectedStudent(null);
+    setTargetCounselorId('');
+  };
+
+  // Handle sharing lead
+  const handleShareLead = async () => {
+    if (!selectedStudent || !targetCounselorId) {
+      showSnackbar('Please select a target counselor', 'warning');
+      return;
+    }
+
+    try {
+      setSharingLead(true);
+      const response = await axiosInstance.post(`/admin/students/${selectedStudent.id}/share-lead`, {
+        counselorId: targetCounselorId,
+        sourceCounselorId: selectedCounselor?.id
+      });
+
+      showSnackbar(
+        response.data?.message || 'Lead shared successfully!',
+        'success'
+      );
+      
+      handleCloseShareDialog();
+      
+      // Refresh students list
+      if (selectedCounselor?.id) {
+        await fetchCounselorStudents(selectedCounselor.id);
+      }
+    } catch (error) {
+      console.error('Failed to share lead:', error);
+      const errorMsg = error.response?.data?.message || 'Failed to share lead. Please try again.';
+      showSnackbar(errorMsg, 'error');
+    } finally {
+      setSharingLead(false);
+    }
   };
 
   const filteredCounselors = counselors
@@ -937,9 +1015,11 @@ function CounselorManagement() {
                         <Tooltip title="View Details">
                           <IconButton
                             size="small"
-                            onClick={() => {
+                            onClick={async () => {
                               setSelectedCounselor(counselor);
                               setOpenDetailDrawer(true);
+                              // Fetch students when drawer opens
+                              await fetchCounselorStudents(counselor.id);
                             }}
                           >
                             <ViewIcon />
@@ -1142,23 +1222,22 @@ function CounselorManagement() {
           </Typography>
         </DialogTitle>
         <DialogContent>
-          <DialogContentText sx={{ fontSize: '1rem' }}>
+          <Typography variant="body1" sx={{ mb: 2 }}>
             Are you sure you want to delete counselor <strong>{selectedCounselor?.name}</strong>?
-            <br /><br />
-            {selectedCounselor?.totalStudents > 0 && (
-              <Alert severity="error" sx={{ mb: 2 }}>
-                <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                  WARNING: This counselor has {selectedCounselor.totalStudents} assigned student(s)!
-                </Typography>
-                <Typography variant="body2">
-                  You must reassign or delete these students before deleting the counselor.
-                </Typography>
-              </Alert>
-            )}
-            <Alert severity="warning" sx={{ mt: selectedCounselor?.totalStudents > 0 ? 0 : 2 }}>
-              This action cannot be undone.
+          </Typography>
+          {selectedCounselor?.totalStudents > 0 && (
+            <Alert severity="error" sx={{ mb: 2 }}>
+              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                WARNING: This counselor has {selectedCounselor.totalStudents} assigned student(s)!
+              </Typography>
+              <Typography variant="body2">
+                You must reassign or delete these students before deleting the counselor.
+              </Typography>
             </Alert>
-          </DialogContentText>
+          )}
+          <Alert severity="warning">
+            This action cannot be undone.
+          </Alert>
         </DialogContent>
         <DialogActions sx={{ p: 3, pt: 1 }}>
           <Button 
@@ -1190,8 +1269,9 @@ function CounselorManagement() {
         onClose={() => setOpenDetailDrawer(false)}
         sx={{
           '& .MuiDrawer-paper': {
-            width: isMobile ? '100%' : 400,
-            p: 3
+            width: isMobile ? '100%' : 500,
+            p: 3,
+            overflowY: 'auto'
           }
         }}
       >
@@ -1262,6 +1342,71 @@ function CounselorManagement() {
 
             <Box sx={{ mb: 3 }}>
               <Typography variant="subtitle2" sx={{ fontWeight: 'bold', mb: 1 }}>
+                Students/Leads ({counselorStudents.length})
+              </Typography>
+              {loadingStudents ? (
+                <Box sx={{ display: 'flex', justifyContent: 'center', py: 2 }}>
+                  <CircularProgress size={24} />
+                </Box>
+              ) : counselorStudents.length > 0 ? (
+                <List dense>
+                  {counselorStudents.slice(0, 5).map((student) => (
+                    <ListItem 
+                      key={student.id} 
+                      sx={{ 
+                        px: 0, 
+                        py: 1,
+                        border: '1px solid',
+                        borderColor: 'divider',
+                        borderRadius: 1,
+                        mb: 1
+                      }}
+                      secondaryAction={
+                        <Tooltip title="Share Lead">
+                          <IconButton
+                            edge="end"
+                            size="small"
+                            onClick={() => handleOpenShareDialog(student)}
+                            sx={{ color: 'primary.main' }}
+                          >
+                            <ShareIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      }
+                    >
+                      <ListItemText
+                        primary={`${student.firstName} ${student.lastName}`}
+                        secondary={
+                          <Box>
+                            <Typography variant="caption" color="text.secondary" display="block">
+                              {student.email}
+                            </Typography>
+                            {student.phone && (
+                              <Typography variant="caption" color="text.secondary" display="block">
+                                {student.phone}
+                              </Typography>
+                            )}
+                          </Box>
+                        }
+                        primaryTypographyProps={{ variant: 'body2', fontWeight: 600 }}
+                      />
+                    </ListItem>
+                  ))}
+                  {counselorStudents.length > 5 && (
+                    <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
+                      Showing 5 of {counselorStudents.length} students
+                    </Typography>
+                  )}
+                </List>
+              ) : (
+                <Typography variant="body2" color="text.secondary">
+                  No students assigned to this counselor
+                </Typography>
+              )}
+            </Box>
+
+            <Box sx={{ mb: 3 }}>
+              <Typography variant="subtitle2" sx={{ fontWeight: 'bold', mb: 1 }}>
                 Recent Activities
               </Typography>
               <List dense>
@@ -1325,6 +1470,83 @@ function CounselorManagement() {
           </Box>
         )}
       </Drawer>
+
+      {/* Share Lead Dialog */}
+      <Dialog
+        open={openShareDialog}
+        onClose={handleCloseShareDialog}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle sx={{ 
+          background: 'linear-gradient(45deg, #2196F3 30%, #21CBF3 90%)',
+          color: 'white'
+        }}>
+          Share Lead
+        </DialogTitle>
+        <DialogContent sx={{ pt: 3 }}>
+          {selectedStudent && (
+            <Box sx={{ mb: 3 }}>
+              <Typography variant="body2" color="text.secondary" gutterBottom>
+                Student:
+              </Typography>
+              <Typography variant="body1" sx={{ fontWeight: 600 }}>
+                {selectedStudent.firstName} {selectedStudent.lastName}
+              </Typography>
+              <Typography variant="body2" color="text.secondary">
+                {selectedStudent.email}
+              </Typography>
+            </Box>
+          )}
+          
+          <FormControl fullWidth>
+            <InputLabel>Select Target Counselor</InputLabel>
+            <Select
+              value={targetCounselorId}
+              onChange={(e) => setTargetCounselorId(e.target.value)}
+              label="Select Target Counselor"
+              disabled={sharingLead}
+            >
+              {counselors
+                .filter(c => c.active && c.id !== selectedCounselor?.id)
+                .map((counselor) => (
+                  <MenuItem key={counselor.id} value={counselor.id}>
+                    {counselor.name} ({counselor.email})
+                  </MenuItem>
+                ))}
+            </Select>
+          </FormControl>
+        </DialogContent>
+        <DialogActions sx={{ p: 3 }}>
+          <Button 
+            onClick={handleCloseShareDialog} 
+            disabled={sharingLead}
+            variant="outlined"
+          >
+            Cancel
+          </Button>
+          <Button 
+            onClick={handleShareLead}
+            variant="contained"
+            disabled={sharingLead || !targetCounselorId}
+            sx={{
+              background: 'linear-gradient(45deg, #2196F3 30%, #21CBF3 90%)',
+              '&:hover': {
+                background: 'linear-gradient(45deg, #1976D2 30%, #1E88E5 90%)',
+              }
+            }}
+          >
+            {sharingLead ? (
+              <>
+                <CircularProgress size={20} sx={{ mr: 1 }} color="inherit" />
+                Sharing...
+              </>
+            ) : (
+              'Share Lead'
+            )}
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* Enhanced Snackbar */}
       <Snackbar

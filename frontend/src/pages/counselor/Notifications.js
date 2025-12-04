@@ -88,21 +88,16 @@ function CounselorNotifications() {
     try {
       if (!notification.id || !notification.leadId) return;
 
-      // First accept the lead assignment (attach lead to this counselor)
+      // Accept the lead assignment (this will also automatically mark the notification as read)
       await axiosInstance.post(`/counselor/leads/${notification.leadId}/accept-assignment`);
 
-      // Then mark the notification as read
-      await axiosInstance.patch(`/notifications/${notification.id}/read`);
+      // Refresh notifications to get the updated read status
+      await loadNotifications();
 
-      setNotifications((prev) =>
-        prev.map((n) =>
-          n.id === notification.id ? { ...n, isRead: true } : n
-        )
-      );
       setAcceptedNotification(notification);
       setAcceptDialogOpen(true);
     } catch (err) {
-      console.error('Failed to mark notification as read:', err);
+      console.error('Failed to accept lead assignment:', err);
       alert('Failed to accept lead assignment. Please try again.');
     }
   };

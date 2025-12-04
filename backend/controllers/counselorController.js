@@ -15,7 +15,7 @@ const path = require('path');
 const fs = require('fs');
 const { cacheUtils } = require('../config/redis');
 const websocketService = require('../services/websocketService');
-const { performanceLogger, realTimeLogger } = require('../utils/logger');
+const { performanceLogger, realTimeLogger, logger } = require('../utils/logger');
 const emailService = require('../services/emailService');
 
 // Check if email is available for new student
@@ -335,6 +335,28 @@ exports.acceptLeadAssignment = async (req, res) => {
     // Assign this lead to the current counselor
     await student.update({ counselorId });
 
+    // Mark the lead assignment notification as read
+    try {
+      const notificationsKey = `notifications:${counselorId}`;
+      const notifications = await cacheUtils.get(notificationsKey);
+      
+      if (Array.isArray(notifications)) {
+        // Find and mark the notification for this lead as read
+        const updatedNotifications = notifications.map(notif => {
+          if (notif.type === 'lead_assignment' && notif.leadId === student.id && !notif.isRead) {
+            return { ...notif, isRead: true };
+          }
+          return notif;
+        });
+        
+        // Save updated notifications back to cache
+        await cacheUtils.set(notificationsKey, updatedNotifications, 3600);
+      }
+    } catch (notificationError) {
+      logger.error('Error marking notification as read:', notificationError);
+      // Do not fail main request if notification update fails
+    }
+
     // Clear dashboard cache for both previous and new counselor so stats update quickly
     try {
       const newCacheKey = `dashboard:${counselorId}`;
@@ -484,16 +506,75 @@ exports.shareLeadWithCounselor = async (req, res) => {
       sharedByCounselorId: sourceCounselorId
     };
 
+    // Persist notification in cache for target counselor
+    const key = `notifications:${targetCounselor.id}`;
+    
     try {
-      const key = `notifications:${targetCounselor.id}`;
-      const existing = (await cacheUtils.get(key)) || [];
+      // Get existing notifications
+      let cached = await cacheUtils.get(key);
+      let existing = [];
+      
+      // Ensure we have an array
+      if (Array.isArray(cached)) {
+        existing = [...cached]; // Create a new array to avoid mutation issues
+      } else if (cached !== null && cached !== undefined) {
+        // If cache returned something that's not an array, log it
+        logger.warn(`Cache returned non-array value for ${key}:`, typeof cached);
+        existing = [];
+      }
+      
+      // Add new notification to the beginning
       existing.unshift(notification);
-      await cacheUtils.set(key, existing, 3600);
+      
+      // Save back to cache with 1 hour TTL (3600 seconds)
+      const saveResult = await cacheUtils.set(key, existing, 3600);
+      
+      if (!saveResult) {
+        logger.error(`Failed to save notification to cache for key: ${key}`);
+        throw new Error('Cache set returned false');
+      }
+      
+      // Wait a small moment for cache to settle
+      await new Promise(resolve => setTimeout(resolve, 100));
+      
+      // Verify notification was saved
+      const verify = await cacheUtils.get(key);
+      const verifiedNotifications = Array.isArray(verify) ? verify : [];
+      const notificationFound = verifiedNotifications.some(n => n.id === notification.id && n.leadId === student.id);
+      
+      if (!notificationFound) {
+        logger.error(`Notification verification failed for counselor ${targetCounselor.id}:`, {
+          cacheKey: key,
+          notificationId: notification.id,
+          expectedLeadId: student.id,
+          verifiedCount: verifiedNotifications.length,
+          verifiedNotifications: verifiedNotifications.map(n => ({ id: n.id, type: n.type, leadId: n.leadId }))
+        });
+      } else {
+        logger.info(`Lead share notification saved and verified for counselor ${targetCounselor.id} (${targetCounselor.email}):`, {
+          cacheKey: key,
+          notificationId: notification.id,
+          notificationCount: verifiedNotifications.length,
+          studentId: student.id
+        });
+      }
 
-      await websocketService.sendNotification(targetCounselor.id, notification);
+      // Send real-time notification via WebSocket
+      try {
+        await websocketService.sendNotification(targetCounselor.id, notification);
+      } catch (wsError) {
+        // WebSocket failure is non-critical, log but don't fail
+        logger.warn('WebSocket notification failed (non-critical):', wsError.message);
+      }
     } catch (notifyError) {
-      console.error('Failed to push counselor lead share notification:', notifyError);
-      // Continue even if real-time notification fails; the API still succeeded
+      logger.error('Failed to save notification:', {
+        error: notifyError.message,
+        stack: notifyError.stack,
+        cacheKey: key,
+        targetCounselorId: targetCounselor.id,
+        targetCounselorEmail: targetCounselor.email
+      });
+      // Don't fail the request, but log the error so we can debug
     }
 
     return res.json({

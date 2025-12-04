@@ -1941,6 +1941,147 @@ exports.assignLeadToCounselorAdmin = async (req, res) => {
   }
 };
 
+// Admin: share a lead (student) from one counselor to another counselor
+exports.shareLeadToCounselorAdmin = async (req, res) => {
+  try {
+    const { id } = req.params; // student/lead id
+    const { counselorId: targetCounselorId, sourceCounselorId } = req.body || {};
+
+    if (!targetCounselorId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Target counselorId is required'
+      });
+    }
+
+    // Find the student
+    const student = await Student.findByPk(id, {
+      attributes: ['id', 'firstName', 'lastName', 'email', 'counselorId']
+    });
+
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Lead (student) not found'
+      });
+    }
+
+    // Ensure target counselor exists and is active
+    const targetCounselor = await User.findOne({
+      where: {
+        id: targetCounselorId,
+        role: 'counselor',
+        active: true
+      },
+      attributes: ['id', 'name', 'email']
+    });
+
+    if (!targetCounselor) {
+      return res.status(404).json({
+        success: false,
+        message: 'Target counselor not found or inactive'
+      });
+    }
+
+    // Get source counselor info (if provided or from student's current counselor)
+    const sourceCounselorIdToUse = sourceCounselorId || student.counselorId;
+    let sourceCounselorName = 'Admin';
+    
+    if (sourceCounselorIdToUse) {
+      const sourceCounselor = await User.findByPk(sourceCounselorIdToUse, {
+        attributes: ['name']
+      });
+      if (sourceCounselor) {
+        sourceCounselorName = sourceCounselor.name || 'Counselor';
+      }
+    }
+
+    // Create notification for target counselor
+    const notification = {
+      id: Date.now(),
+      type: 'lead_assignment',
+      title: 'Lead Shared With You',
+      message: `${sourceCounselorName} shared a lead: ${student.firstName} ${student.lastName}`,
+      timestamp: new Date().toISOString(),
+      isRead: false,
+      priority: 'high',
+      leadId: student.id,
+      sharedByCounselorId: sourceCounselorIdToUse
+    };
+
+    // Persist notification in cache for target counselor
+    const key = `notifications:${targetCounselor.id}`;
+    
+    try {
+      // Get existing notifications
+      let cached = await cacheUtils.get(key);
+      let existing = [];
+      
+      // Ensure we have an array
+      if (Array.isArray(cached)) {
+        existing = [...cached];
+      } else if (cached !== null && cached !== undefined) {
+        console.warn(`Cache returned non-array value for ${key}:`, typeof cached);
+        existing = [];
+      }
+      
+      // Add new notification to the beginning
+      existing.unshift(notification);
+      
+      // Save back to cache with 1 hour TTL
+      const saveResult = await cacheUtils.set(key, existing, 3600);
+      
+      if (!saveResult) {
+        logger.error(`Failed to save notification to cache for key: ${key}`);
+        throw new Error('Cache set returned false');
+      }
+      
+      // Wait a small moment for cache to settle
+      await new Promise(resolve => setTimeout(resolve, 100));
+      
+      // Verify notification was saved
+      const verify = await cacheUtils.get(key);
+      const verifiedNotifications = Array.isArray(verify) ? verify : [];
+      
+      console.log(`Admin shared lead notification saved for counselor ${targetCounselor.id} (${targetCounselor.email}):`, {
+        cacheKey: key,
+        notificationId: notification.id,
+        notificationCount: verifiedNotifications.length,
+        studentId: student.id
+      });
+
+      // Send real-time notification via WebSocket
+      try {
+        await webSocketService.sendNotification(targetCounselor.id, notification);
+      } catch (wsError) {
+        console.warn('WebSocket notification failed (non-critical):', wsError.message);
+      }
+    } catch (notifyError) {
+      console.error('Failed to save notification:', {
+        error: notifyError.message,
+        cacheKey: key,
+        targetCounselorId: targetCounselor.id
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Lead share request sent to counselor ${targetCounselor.name} successfully`,
+      data: {
+        studentId: student.id,
+        targetCounselorId: targetCounselor.id
+      }
+    });
+  } catch (error) {
+    console.error('Error sharing lead to counselor (admin):', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to share lead to counselor',
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+    });
+  }
+};
+
 exports.deleteStudent = async (req, res) => {
   try {
     const { id } = req.params;

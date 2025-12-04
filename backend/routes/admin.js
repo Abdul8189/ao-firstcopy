@@ -58,6 +58,10 @@ router.get('/b2b-marketing-team/:id/leads', adminController.getB2BMarketingMembe
 router.patch('/leads/:id/assign-counselor', adminController.assignLeadToCounselorAdmin);
 router.patch('/students/:id/assign-counselor', adminController.assignLeadToCounselorAdmin);
 
+// Admin: share lead to another counselor
+router.post('/students/:id/share-lead', adminController.shareLeadToCounselorAdmin);
+router.post('/leads/:id/share-lead', adminController.shareLeadToCounselorAdmin);
+
 router.get('/universities', cacheMiddleware(1800), adminController.getUniversities); // 30 minutes cache
 router.post('/universities', cacheInvalidation(['api:admin/universities*']), adminController.addUniversity);
 router.put('/universities/:id', cacheInvalidation(['api:admin/universities*']), adminController.updateUniversity);
